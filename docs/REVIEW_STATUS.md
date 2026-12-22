@@ -1,10 +1,85 @@
 # Review findings status
 
-> **Current installation target is addon/application/chart 0.4.2.** See the
-> [README](../README.md) and [Windows guide](windows-core-1.6-first-install.md).
+> See the [installation guide](INSTALLATION.md) for a running Core platform
+> or the [Windows guide](windows-core-1.6-first-install.md) for a local lab.
+> Version numbers below identify the releases tested.
 > Release numbering restarts at 0.2.0 and supersedes the earlier 1.7.x packages.
 > The earlier 1.7.x reports below preserve historical evidence within their
 > original scope. Those GHCR package versions have now been removed.
+
+## Manual database installation on Core 1.6.0
+
+The [installation guide](INSTALLATION.md) was tested with addon, chart and
+application 0.4.2 in a fresh three-node k3d cluster. The lab used Core
+`v1.6.0`, ingress, cert-manager, central-db and Keycloak. Initial Core setup
+hit HTTP 404 when deleting a Keycloak default resource and needed the
+[upstream fix](../README.md#troubleshooting). The service portal, Geoportal
+and a fresh Windows installation were outside this test.
+
+- The DBA created the database and logins. The addon used only the owner
+  and writer credentials. A separate PostgreSQL instance also passed the
+  SQL script and both logins with TLS hostname verification.
+- The first addon run reported `changed=9`. Two repeats reported `changed=0`.
+  All three had `failed=0` and `unreachable=0`. Readiness returned `Healthy` and
+  anonymous access to `/api/me` returned HTTP 401.
+- An editor created a site. A viewer could read it but could not create one.
+  An account without a role was denied access. The site, permissions, seven
+  checked Secrets and PVC identity survived the repeat and an app restart.
+  A brief HTTP 502 during restart cleared on retry.
+- The app container later exited with code 139. Kubernetes restarted it
+  and the same checks passed again.
+
+### Exit 139 during PostgreSQL connection setup
+
+The original Core test's WSL crash dump shows `SIGSEGV` in musl while the
+`AlertDetectionWorker` was opening a new PostgreSQL connection. The stack
+goes through Npgsql's `GSSEncrypt`, .NET's `InitSecContext`, MIT Kerberos
+and `gethostbyname2`. A second dump captured two threads in the same resolver
+at once. The Kerberos library calls `gethostbyname`, which uses shared storage
+on musl. This matches MIT Kerberos report #9283. Similar crashes are
+documented in [.NET runtime issue 123782](https://github.com/dotnet/runtime/issues/123782)
+and [Npgsql issue 6596](https://github.com/npgsql/npgsql/issues/6596).
+
+The local reproduction used the released 0.4.2 image (Alpine 3.24.4,
+krb5-libs 1.22.3-r0, musl 1.2.6-r3, .NET 10.0.15, Npgsql 10.0.3) and an
+isolated PostgreSQL 16/PostGIS server with password authentication and
+`SSL Mode=VerifyFull`. Both app workers were enabled. No Core or Keycloak
+deployment was needed to trigger the crash.
+
+| Test | Default GSS setting | `GSS Encryption Mode=Disable` |
+| --- | --- | --- |
+| Cold starts with normal pooling | Three passed. The fourth exited with 139 before the first request. | Five starts passed, 129 readiness checks each |
+| Eight parallel requests to `/health/ready/encryption.v1`, connection lifetime set to one second | Exit 139 in the second batch | 256 checks passed |
+| Eight parallel requests, pooling off | Exit 139 in the first batch | 800 checks passed |
+
+[Npgsql tries GSS by default](https://www.npgsql.org/doc/release-notes/10.0.html).
+With that negotiation disabled, migration succeeded, PostgreSQL confirmed
+TLS 1.3 and the client rejected a mismatched hostname. The addon now sets
+`GSS Encryption Mode=Disable` on both generated connection strings in
+[database.yml](../tasks/baikor_r/database.yml). No inventory change is needed.
+
+### Core 1.6.0 stability test with GSS disabled — 2026-12-22
+
+The patched addon deployed the same released application and chart (0.4.2)
+on a fresh three-node k3d cluster using the Core profile above. Both the
+running app and the completed migration job referenced the intended Secrets
+with GSS disabled, `VerifyFull` and the database CA. Pool settings were unchanged.
+
+| Check over 65 minutes | Result |
+| --- | --- |
+| Pod and container identity | Unchanged, zero restarts and no application errors logged |
+| HTTPS readiness through ingress | All 796 regular checks and 840 requests in bursts of 8 or 32 returned HTTP 200 and `Healthy` |
+| PostgreSQL | 266 new sessions, no increase in abnormal session terminations, TLS 1.3 on sampled writer connections |
+| Keycloak and data access | All 13 cycles passed. An editor updated a site and a viewer read back the change. |
+| App memory | Highest sample 137.2 MiB against a 512 MiB limit |
+
+After the timed run, a repeat deployment reported `changed=0`. Three planned
+rollouts preserved the site, roles, seven checked Secrets and PVC identity.
+On the third rollout one readiness probe exceeded its one-second timeout.
+The new pod became ready without restarting. PostgreSQL recorded ten
+abandoned sessions across the planned rollouts, with no fatal or killed
+sessions. All 79 Keycloak and application checks passed both early in the
+timed run and after the last rollout.
 
 ## Public 0.2.0 release and package retirement — 2026-10-21
 

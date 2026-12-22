@@ -11,8 +11,9 @@
 #   OPTIONAL  Keep the default unless the described feature is needed.
 #   DEV ONLY  Never enable this in a customer production environment.
 #
-# Credential values default to empty strings. Supply them through the operator's
-# protected inventory/Ansible Vault or an existing Kubernetes Secret.
+# Follow docs/INSTALLATION.md and merge examples/customer-inventory.yml.
+# Supply database logins through Kubernetes Secrets and explicitly override
+# database.bootstrap.enable to false for an operator-managed database.
 # -----------------------------------------------------------------------------
 
 ---
@@ -32,7 +33,7 @@ all:
 
             # OPTIONAL: Create a dedicated Gateway plus HTTPRoute resources.
             # Set enable_ingress to false when Gateway API should replace Ingress.
-            # Both may be true only when the operator deliberately wants both.
+            # Preflight rejects both flags being true. Keep Gateway off on Core 1.6.
             enable_gateway: false
 
             # Create the application namespace. Set false only when the operator
@@ -235,31 +236,23 @@ all:
               ca_secret: ""
 
               bootstrap:
-                # Create database objects initially, then reconcile grants as owner.
-                # Keep true in normal owner operation, including after migrations.
-                # False delegates all provisioning/grant reconciliation to the operator.
+                # Compatibility default for existing deployments. The installation
+                # guide sets this to false. The DBA then manages logins and grants,
+                # including permissions on objects recreated by migrations.
                 enable: true
 
-                # REQUIRED when bootstrap.enable is true: Secret in
-                # database.namespace with username/password for the bootstrap login.
-                # First deployment needs creation/extension privileges (see README).
-                # Afterwards set this to migration_secret to reconcile as owner.
-                # This credential is used by the deployment job only and is never
-                # passed to the application.
+                # Leave empty when the operator provides the database and logins.
                 admin_secret: ""
 
                 # OPTIONAL: Generate application_secret and migration_secret once
                 # when they are missing. Existing Secrets/passwords are preserved.
-                # Set false after initial deployment when switching to owner login.
                 generate_credentials: false
 
                 # PostgreSQL role names used only when generating missing Secrets.
-                # Choose unused names for a new customer installation.
                 application_username: baikor_r_writer
                 migration_username: baikor_r_owner
 
-                # Initial connection database: normally postgres for first bootstrap.
-                # For owner operation, set to database.name (the existing Baikor_R DB).
+                # Maintenance database used only when bootstrap is enabled.
                 maintenance_database: postgres
 
                 # PostgreSQL role name generated for GeoServer when publication is

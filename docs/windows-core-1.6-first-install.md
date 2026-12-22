@@ -10,22 +10,17 @@ Baikor_R. GeoServer, Masterportal, die öffentliche Geoportal-Veröffentlichung 
 der optionale Import-Maschinenclient bleiben zunächst deaktiviert. Die Karte
 innerhalb von Baikor_R funktioniert davon unabhängig.
 
-Diese Fassung vom 27. November 2026 verwendet das Add-on `0.4.2` und die
-öffentlichen App- und Chart-Pakete `0.4.2`.
-
 | Bestandteil | Stand |
 | --- | --- |
 | CIVITAS/CORE | `v1.6.0`, plus die unten beschriebenen lokalen Anpassungen |
-| Add-on | Release-Tag `0.4.2` |
-| Öffentliches Baikor_R-Image | `ghcr.io/synnotech-ag/baikor-r:0.4.2` |
-| Öffentliches Helm-Chart | `oci://ghcr.io/synnotech-ag/baikor-r-chart`, Version `0.4.2` |
 | k3d / Kubernetes | `5.9.0` / `v1.35.4-k3s1` |
 | Helm / kubectl | `3.20.0` / `1.35.4` |
 
-Das Add-on legt die App- und Chart-Version fest. Beide Pakete werden von GHCR
-heruntergeladen; ein GitHub-Login ist dafür nicht erforderlich. Die Anwendung
-muss nicht lokal gebaut werden; .NET und Node.js werden auf dem Rechner nicht
-benötigt.
+In Schritt 5 wählst du ein Add-on-Release. Es legt die Versionen von
+Anwendung und Helm-Chart fest. Für die öffentlichen Pakete brauchst du
+weder ein GitHub-Konto noch einen lokalen Build mit .NET oder Node.js.
+Nutze für die Datenbank die hier verlinkte [Installationsanleitung](INSTALLATION.md).
+In älteren Releases kann das SQL-Beispiel fehlen.
 
 Die Plattformanpassungen unten entsprechen den für Core 1.6 verwendeten
 Komponenten unseres lokalen Tests. Die Anleitung wurde gegen die Quellen
@@ -161,32 +156,40 @@ Bei einer fehlgeschlagenen Prüfsumme das betroffene Programm nicht installieren
 
 ## 5. Core und Add-on herunterladen
 
-**Ubuntu:**
+Wähle unter [Add-on-Releases](https://github.com/Synnotech-AG/Baikor_R.Addon/releases)
+ein für Core 1.6 freigegebenes Release. Gib in Ubuntu den vollständigen
+Git-Tag ein, wenn der folgende Block danach fragt. Core ignoriert das
+Add-on-Verzeichnis in Git, deshalb braucht der Befehl `--force`.
 
 ```bash
+(
+set -eu
 cd "$LAB"
 git clone https://gitlab.com/civitas-connect/civitas-core/civitas-core-v1/civitas-core.git core
 cd "$LAB/core"
 git checkout --detach v1.6.0
 git rev-parse HEAD
 
-git submodule add https://github.com/Synnotech-AG/Baikor_R.Addon.git \
-  core_platform/addons/baikor_r_addon
-git -C core_platform/addons/baikor_r_addon checkout --detach \
-  0.4.2
-git -C core_platform/addons/baikor_r_addon describe --tags --exact-match
+addon=core_platform/addons/baikor_r_addon
+git submodule add --force https://github.com/Synnotech-AG/Baikor_R.Addon.git "$addon"
+read -rp 'Release-Tag des Add-ons: ' ADDON_TAG </dev/tty
+git -C "$addon" checkout --detach "refs/tags/${ADDON_TAG:?}"
+git add .gitmodules "$addon"
+git -C "$addon" describe --tags --exact-match
+)
+```
 
+Prüfe den Core-Commit `86e69334800ce96bb2731782d2c1a9de9c5a9e91` und den
+gewählten Add-on-Tag. Installiere anschließend die Ansible-Umgebung.
+
+```bash
+cd "$LAB/core"
 python3 -m venv "$LAB/.venv"
 source "$LAB/.venv/bin/activate"
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ansible-galaxy collection install -r ansible-collections.yml
 ```
-
-Der Core-Commit muss `86e69334800ce96bb2731782d2c1a9de9c5a9e91` sein,
-der Add-on-Tag muss `0.4.2` lauten.
-Core selbst liegt weiterhin bei seinem Anbieter auf GitLab; Baikor_R und das
-Add-on liegen auf GitHub.
 
 Eine Datei für alle weiteren Terminal-Sitzungen anlegen:
 
@@ -460,20 +463,14 @@ Im Windows-Browser öffnen:
 Keycloak-Login: `admin@civitas.test` und dein Passwort aus Schritt 9. Der
 Tenant-Realm heißt `tst`. Die Baikor-Anwendung wird im nächsten Schritt ergänzt.
 
-## 11. PostgreSQL für das Add-on bereitstellen
+## 11. Datenbank, Rollen und Secrets anlegen
 
-Core hat bereits den PostgreSQL-Server angelegt. Jetzt erhält dieser ein
-Serverzertifikat. In einem frei gewählten Namespace werden die CA und eine
-Kopie des Bootstrap-Admin-Zugangs bereitgestellt. **Die Baikor-Datenbank und
-die Baikor-Rollen werden hier noch nicht angelegt.**
+### Serverzertifikat einrichten
 
-**Ubuntu:**
+Richte TLS für den PostgreSQL-Server von Core ein und warte, bis beide Pods
+das neue Zertifikat eingebunden haben.
 
 ```bash
-kubectl create namespace baikor-database-access
-kubectl label namespace baikor-database-access \
-  pod-security.kubernetes.io/enforce=restricted
-
 kubectl apply -f - <<'YAML'
 apiVersion: cert-manager.io/v1
 kind: Certificate
@@ -498,28 +495,12 @@ kubectl -n tst-database-stack patch postgresql central-db --type=merge \
   -p '{"spec":{"tls":{"secretName":"central-db-tls"}}}'
 
 python - <<'PY'
-import base64
 import json
-import os
 import subprocess
 import time
-from pathlib import Path
 
 def kjson(*args):
     return json.loads(subprocess.check_output(['kubectl', *args, '-o', 'json'], text=True))
-
-admin = kjson('-n', 'tst-database-stack', 'get', 'secret',
-              'postgres.central-db.credentials.postgresql.acid.zalan.do')['data']
-ca = Path(os.environ['CORE_DIR']) / 'local_deployment/.ssl/civitas.crt'
-for name, data in [
-    ('bootstrap-admin', {key: admin[key] for key in ['username', 'password']}),
-    ('central-db-tls', {'ca.crt': base64.b64encode(ca.read_bytes()).decode()}),
-]:
-    doc = {'apiVersion': 'v1', 'kind': 'Secret', 'type': 'Opaque',
-           'metadata': {'name': name, 'namespace': 'baikor-database-access'}, 'data': data}
-    result = subprocess.run(['kubectl', 'create', '-f', '-'], input=json.dumps(doc),
-                            text=True, capture_output=True)
-    assert result.returncode == 0, 'Secret-Erstellung fehlgeschlagen: ' + name
 
 deadline = time.monotonic() + 600
 while time.monotonic() < deadline:
@@ -541,30 +522,85 @@ else:
 PY
 ```
 
-Der verwendete lokale Core-Postgres-Admin kann Datenbank und Rollen anlegen sowie
-PostGIS aktivieren. Das Add-on benötigt beim ersten Lauf diese Möglichkeiten.
-Die PostGIS-Binaries sind im vom Core verwendeten PostgreSQL-Image vorhanden.
-Schritt 15 ersetzt diesen privilegierten Zugang für weitere Add-on-Deployments.
+### Datenbank einmalig vorbereiten
+
+Speichere [baikor-db.sql](../examples/baikor-db.sql) als `$LAB/baikor-db.sql`. Erzeuge im Passwortmanager je ein
+Passwort für `baikor_r_owner` und `baikor_r_writer`.
+
+Führe das Skript einmal im schreibenden PostgreSQL-Pod aus. Es legt die
+Datenbank an und aktiviert das im Core-Image enthaltene PostGIS. Die Anmeldung
+über den lokalen Unix-Socket ist in diesem Labor ohne Adminpasswort möglich.
+Gib bei den `\password`-Abfragen zuerst das Owner- und dann das Writer-Passwort ein.
+
+```bash
+(
+set -euo pipefail
+primary=$(kubectl -n tst-database-stack get pods \
+  -l cluster-name=central-db,spilo-role=master -o name)
+kubectl -n tst-database-stack exec -i "$primary" -c postgres -- \
+  sh -c 'cat > /tmp/baikor-db.sql' < "$LAB/baikor-db.sql"
+kubectl -n tst-database-stack exec -it "$primary" -c postgres -- \
+  psql -X -U postgres -v ON_ERROR_STOP=1 -d postgres -f /tmp/baikor-db.sql
+)
+```
+
+Das abschließende Abfrageergebnis muss `baikor_r` und die PostGIS-Version zeigen.
+
+### Zugangsdaten für das Add-on bereitstellen
+
+Gib für jede Rolle dasselbe Passwort wie im SQL-Schritt ein. Der folgende
+Block erstellt die Secrets aus Schritt 3 der [Installationsanleitung](INSTALLATION.md)
+im separaten Namespace `baikor-database-access`. Der PostgreSQL-Adminzugang
+bleibt bei Core.
+
+```bash
+(
+set -euo pipefail
+DB_NS=baikor-database-access
+kubectl create namespace "$DB_NS"
+kubectl label namespace "$DB_NS" pod-security.kubernetes.io/enforce=restricted
+for role in owner writer; do
+  IFS= read -rs -p "Passwort für baikor_r_$role: " password </dev/tty
+  printf '\n'
+  test -n "$password" || { echo 'Leeres Passwort' >&2; exit 1; }
+  printf '%s' "$password" | kubectl -n "$DB_NS" create secret generic "baikor-$role" \
+    --from-literal=username="baikor_r_$role" --from-file=password=/dev/stdin
+done
+kubectl -n "$DB_NS" create secret generic baikor-database-ca \
+  --from-file=ca.crt="$CORE_DIR/local_deployment/.ssl/civitas.crt"
+kubectl -n "$DB_NS" get secret baikor-owner baikor-writer baikor-database-ca
+)
+```
 
 ## 12. Öffentliche Baikor-Pakete abrufen
 
-**Ubuntu:**
+Lade in Ubuntu genau die Pakete aus `vars/software_references.yml` des
+gewählten Add-on-Releases. Beide Downloads müssen ohne Registry-Login gelingen.
 
 ```bash
-docker pull ghcr.io/synnotech-ag/baikor-r:0.4.2
-helm show chart oci://ghcr.io/synnotech-ag/baikor-r-chart --version 0.4.2
-helm pull oci://ghcr.io/synnotech-ag/baikor-r-chart --version 0.4.2 \
-  --destination "$LAB/downloads"
+python - <<'PY'
+import os
+import subprocess
+from pathlib import Path
+import yaml
+
+addon = Path(os.environ['CORE_DIR']) / 'core_platform/addons/baikor_r_addon'
+refs = yaml.safe_load((addon / 'vars/software_references.yml').read_text())
+app = refs['software']['addon_baikor_r']['baikor_r']
+image = f"{app['registry']}/{app['repository']}:{app['tag']}"
+chart, version = app['helm_chart_reference'], str(app['helm_chart_version'])
+downloads = Path(os.environ['LAB']) / 'downloads'
+subprocess.run(['docker', 'pull', image], check=True)
+subprocess.run(['helm', 'pull', chart, '--version', version, '--destination', downloads], check=True)
+package = downloads / f"{chart.split('/')[-1]}-{version}.tgz"
+info = yaml.safe_load(subprocess.check_output(['helm', 'show', 'chart', package]))
+assert str(info['version']) == version and str(info['appVersion']) == str(app['tag']), \
+    'Chart- oder App-Version weicht vom Add-on-Release ab.'
+PY
 ```
 
-Alle drei Befehle müssen erfolgreich sein. In der Chart-Ausgabe müssen `version`
-und `appVersion` jeweils `0.4.2` lauten. Das Chart liegt anschließend als
-`$LAB/downloads/baikor-r-chart-0.4.2.tgz` vor. Beide Pakete müssen ohne
-Registry-Login abrufbar sein. Bei einem Fehler hier anhalten und die
-Veröffentlichung sowie den GHCR-Zugriff prüfen.
-
-Die Kubernetes-Nodes laden das Image beim Deployment selbst von GHCR.
-Anwendung und Datenbank-Migrationsjob verwenden dasselbe öffentliche Image.
+Das Chart liegt jetzt in `$LAB/downloads`. Beim Deployment laden die
+Kubernetes-Nodes das Image für Anwendung und Migrationsjob selbst von GHCR.
 
 ## 13. Add-on konfigurieren und installieren
 
@@ -595,7 +631,6 @@ v['inv_addons'] = {
             'assign_platform_admin_roles': True,
         },
         'image_registry': {'inherit_core': False},
-        'bootstrap_image_registry': {'inherit_core': False},
         'imports': {'service_account': {'enable': False}},
         'publication': {'enable': False, 'masterportal': {'enable': False}},
         'database': {
@@ -605,18 +640,11 @@ v['inv_addons'] = {
             'name': 'baikor_r',
             'application_secret': 'baikor-writer',
             'migration_secret': 'baikor-owner',
-            'ca_secret': 'central-db-tls',
+            'ca_secret': 'baikor-database-ca',
             'ssl_mode': 'VerifyFull',
             'trust_server_certificate': False,
             'local_provision': {'enable': False},
-            'bootstrap': {
-                'enable': True,
-                'admin_secret': 'bootstrap-admin',
-                'generate_credentials': True,
-                'maintenance_database': 'postgres',
-                'application_username': 'baikor_r_writer',
-                'migration_username': 'baikor_r_owner',
-            },
+            'bootstrap': {'enable': False},
         },
     },
 }
@@ -633,17 +661,25 @@ ansible-playbook -i "$LAB/inventory.yml" core_platform/playbook.yml \
 deinen lokalen Test. Er gibt dem vorhandenen Core-Admin die Baikor-Rollen. Im
 Produktionsbetrieb werden Rollen gezielt in Keycloak zugewiesen.
 
-Der Lauf legt die Datenbank und Owner-/Writer-Rollen an, aktiviert PostGIS,
-führt die Schema-Migrationen aus und installiert die Anwendung. Ihren Namespace
-legt das Add-on über das Core-Template mit `restricted` Pod Security an.
+Das Add-on erstellt den Anwendungsnamespace mit `restricted` Pod Security.
+Die Migrationen laufen als `baikor_r_owner`, die Anwendung als `baikor_r_writer`.
 Mit dieser Inventory weitere Deployments auf `--tags addons` begrenzen. Vor
 einem vollständigen Core-Lauf müssen die Core-Komponenten für `restricted`
 vorbereitet oder die Einstellung für diesen Basislauf wieder auf `false`
 gesetzt werden. Die bereits vorhandenen Add-on-Namespace-Labels bleiben erhalten.
 
-Die Add-on-Pins wählen App und Chart `0.4.2`. Durch `inherit_core: false` werden
-die öffentlichen Paketquellen direkt verwendet. Ein Image-Override in
-`helm_values` ist für diese Installation nicht erforderlich.
+Öffne nach erfolgreichem Deployment die Datenbank als Owner.
+
+```bash
+primary=$(kubectl -n tst-database-stack get pods \
+  -l cluster-name=central-db,spilo-role=master -o name)
+kubectl -n tst-database-stack exec -it "$primary" -c postgres -- \
+  psql -X -U baikor_r_owner -v ON_ERROR_STOP=1 -d baikor_r
+```
+
+Führe in `psql` den `REVOKE`-Block aus Schritt 5 der
+[Installationsanleitung](INSTALLATION.md) aus. Prüfe die Ausgabe auf Fehler
+und beende `psql` mit `\q`. Wiederhole die Rechteprüfung nach jeder Migration.
 
 ## 14. Installation und Anwendung prüfen
 
@@ -656,7 +692,7 @@ kubectl -n tst-baikor-r-stack wait --for=condition=Ready \
 kubectl -n tst-baikor-r-stack get pods,jobs,pvc,ingress
 kubectl get namespace tst-baikor-r-stack \
   -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}{"\n"}'
-curl --fail --show-error --silent https://baikor-r.civitas.test/health/ready
+curl -fsS --retry 8 --retry-delay 3 https://baikor-r.civitas.test/health/ready
 ```
 
 Erwartet: App-Pod bereit, abgeschlossener Migrationsjob (sofern noch nicht
@@ -694,48 +730,20 @@ Anschließend in der Oberfläche:
 Damit werden Anmeldung, Berechtigungen, Geometrie, DB-Persistenz und
 Dateispeicherung geprüft. Es ist keine vollständige fachliche Abnahme.
 
-## 15. Auf den Owner-Zugang für weitere Deployments wechseln
+## 15. Erneutes Deployment prüfen
 
-Dieser Schritt gehört zur Installation. Das Add-on soll seinen nächsten Lauf
-mit dem begrenzten Datenbank-Owner ausführen können.
-
-**Ubuntu:**
+Führe das Add-on mit derselben Konfiguration und den vorhandenen Secrets
+erneut aus. Die Datenbank aus Schritt 11 bleibt bestehen.
 
 ```bash
-python - <<'PY'
-import os
-from pathlib import Path
-import yaml
-
-p = Path(os.environ['LAB']) / 'inventory.yml'
-doc = yaml.safe_load(p.read_text())
-bootstrap = doc['all']['children']['controller']['vars']['inv_addons']['baikor_r']['database']['bootstrap']
-bootstrap.update({
-    'admin_secret': 'baikor-owner',
-    'maintenance_database': 'baikor_r',
-    'generate_credentials': False,
-})
-p.write_text(yaml.safe_dump(doc, sort_keys=False))
-print('Weitere Deployments verwenden den Owner-Zugang.')
-PY
-
 cd "$CORE_DIR"
 ansible-playbook -i "$LAB/inventory.yml" core_platform/playbook.yml \
   -e "K8S_KUBECONFIG_PATH=$LAB/kube" -e "@$LAB/no-log.yml" --tags addons
-curl --fail --show-error --silent https://baikor-r.civitas.test/health/ready
+curl -fsS --retry 8 --retry-delay 3 https://baikor-r.civitas.test/health/ready
 ```
 
-Erst wenn dieser Lauf erfolgreich war und die Testbaustelle weiter vorhanden
-ist, die eigens erstellte Bootstrap-Secret-Kopie entfernen:
-
-```bash
-kubectl -n baikor-database-access delete secret bootstrap-admin
-```
-
-`baikor-owner`, `baikor-writer`, die CA und die ursprünglichen Core-Secrets
-bleiben erhalten. `bootstrap.enable` bleibt `true`: Die eingeschränkten
-Grant-Abgleiche gehören auch zu späteren Deployments. Die laufende App verwendet
-weiterhin den Writer; nur Bootstrap und Migrationen verwenden den Owner.
+Erwartet werden `failed=0`, `unreachable=0` und `Healthy`. Melde dich erneut
+an und prüfe, ob Testbaustelle und Anhang aus Schritt 14 erhalten sind.
 
 ## 16. Neustart und Weiterbetrieb testen
 
@@ -809,10 +817,11 @@ gehören nicht zum normalen Start/Stopp. Diese lokale Umgebung ersetzt kein Back
 | Installation scheitert beim Port-Binding | Läuft bereits ein Dienst oder Cluster auf einem der Ports aus Schritt 1? |
 | Zertifikatsfehler im Browser | Schritt 8 im selben Windows-Benutzer ausgeführt und Browser neu gestartet? |
 | Zertifikatsfehler in Ansible | `source ~/baikor-lab/env.sh`, CA-Pfad in Inventory und Zertifikate aus Schritt 8 prüfen. |
-| `ErrImagePull` / `ImagePullBackOff` | Öffentlichen Abruf aus Schritt 12, GHCR-Zugriff der Kubernetes-Nodes und Image-Tag `0.4.2` prüfen. |
+| `ErrImagePull` / `ImagePullBackOff` | Abruf aus Schritt 12 und GHCR-Zugriff der Kubernetes-Nodes prüfen. Stimmt das Image mit `vars/software_references.yml` überein? |
 | `Kein Zugriff` nach Anmeldung | In Keycloak Realm `tst` wählen, Benutzer öffnen, unter Role mapping die Client-Rolle `baikor-r / baikor_admin` prüfen. Danach abmelden und neu anmelden. |
 | `Pending` / `CrashLoopBackOff` | Ressourcen, PVCs und Events prüfen; nicht die Datenbank oder Secrets neu anlegen. |
-| Deployment bleibt bei Bootstrap/Migration stehen | Den fehlgeschlagenen Job und seine Events prüfen. Erst Ursache beheben, dann denselben Add-on-Lauf wiederholen. |
+| Migration scheitert | Job und Events in `tst-baikor-r-stack` prüfen. Stimmen Owner-Login, Datenbankname, PostGIS und Berechtigungen aus Schritt 11? |
+| Datenbankanmeldung oder TLS-Prüfung schlägt fehl | Passwörter und Rollennamen aus Schritt 11, CA-Secret und DNS-Namen des Serverzertifikats mit Schritt 13 abgleichen. |
 
 Nützliche Diagnosebefehle in Ubuntu:
 
@@ -821,7 +830,8 @@ source "$HOME/baikor-lab/env.sh"
 kubectl get nodes
 kubectl get pods -A
 kubectl -n tst-baikor-r-stack get events --sort-by=.lastTimestamp
-kubectl -n baikor-database-access get jobs,pods
+kubectl -n tst-baikor-r-stack get jobs,pods
+kubectl -n baikor-database-access get secret baikor-owner baikor-writer baikor-database-ca
 kubectl -n tst-database-stack get pods,pvc
 ```
 

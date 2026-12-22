@@ -3,6 +3,17 @@
 Released revisions are listed in
 [GitHub Releases](https://github.com/Synnotech-AG/Baikor_R.Addon/releases).
 
+## 0.4.3 — 2026-12-22
+
+- Disable GSS negotiation for application and migration connections to
+  avoid a native Kerberos crash on Alpine when opening PostgreSQL connections
+  concurrently. TLS and certificate verification settings stay unchanged.
+  The application and Helm chart remain pinned to 0.4.2.
+- Use release tags in the installation guide and document setup with a
+  DBA-provisioned PostGIS database, separate migration and application
+  Secrets, explicit grants and checks for readiness and Keycloak access.
+  Align the example inventory and Windows lab with this procedure.
+
 ## 0.4.2 — 2026-11-27
 
 - Pin the application image and Helm chart to 0.4.2. The addon provisions a

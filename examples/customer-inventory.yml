@@ -1,57 +1,36 @@
 ---
-# Merge these settings into an EXISTING, working CIVITAS/CORE 1.7 inventory.
-# This is not a replacement for its hosts, kubeconfig, realm, DNS or Core settings.
+# Merge into a working CIVITAS/CORE inventory. Preserve hosts, settings and other addons.
+# See docs/INSTALLATION.md for the database, Secrets and required substitutions.
+# Geoportal publication and the machine client are off by default.
 all:
   children:
     controller:
       vars:
         inv_k8s:
+          storage_class:
+            loc: standard  # Keep the existing Core value.
           podSecurityAdmission:
-            enable: true # Core namespace template must enforce restricted
+            enable: true   # Core-wide. See the namespace note in the guide.
         inv_addons:
           import: true
           addons:
-            # Preserve other operator addon entries when merging this list.
             - addons/baikor_r_addon/tasks.yml
           baikor_r:
             enable: true
             subdomain: baikor-r
-            authentication:
-              allow_invalid_server_certificate: false
-              assign_platform_admin_roles: false
-            image_registry:
-              inherit_core: true # enabled Core private mirror; otherwise public GHCR
+            enable_ingress: true
+            enable_gateway: false
             database:
-              namespace: tenant-database-stack # freely selectable existing Secret/job namespace
-              host: baikor-db.tenant-database-stack.svc.cluster.local # CHANGE; must match TLS certificate
+              namespace: tenant-database-stack
+              host: db.example.org
               port: 5432
               name: baikor_r
-              application_secret: baikor-writer # generated once in the recommended bootstrap mode
               migration_secret: baikor-owner
-              publication_secret: baikor-publisher # only needed when publication is enabled
+              application_secret: baikor-writer
+              ca_secret: baikor-database-ca
               ssl_mode: VerifyFull
               trust_server_certificate: false
-              ca_secret: baikor-database-ca # existing ca.crt Secret; empty for system-trusted CA
               bootstrap:
-                enable: true
-                admin_secret: baikor-bootstrap # first deployment; afterwards set to baikor-owner
-                generate_credentials: true # fresh dedicated role names; existing Secrets preserved
-                maintenance_database: postgres # afterwards set to baikor_r and generate_credentials: false
+                enable: false
               local_provision:
                 enable: false
-            imports:
-              service_account:
-                enable: false # opt in for a dedicated machine client; no Node-RED changes
-                client_id: baikor-r-import
-            publication:
-              enable: false # approve public fields and configure GeoServer prerequisites first
-              masterportal:
-                enable: false
-            helm:
-              local_chart_path: ""
-            helm_values:
-              replicaCount: 1
-              dataProtection:
-                persistence:
-                  enabled: true
-                  storageClassName: "" # uses the cluster default; set an explicit class if required

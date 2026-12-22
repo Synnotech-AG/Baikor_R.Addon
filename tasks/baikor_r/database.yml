@@ -81,6 +81,8 @@
 
 # Npgsql connection strings use doubled double quotes inside quoted values.
 # Base64 decoding alone does not protect semicolons or preserve whitespace.
+# Both logins use TLS. Skip Npgsql's Kerberos negotiation to avoid concurrent
+# hostname lookups crashing the Alpine client during connection setup.
 - name: "Baikor_R database: Create application connection secret"
   kubernetes.core.k8s:
     state: present
@@ -100,6 +102,7 @@
           Database="{{ inv_addons.baikor_r.database.name | replace('"', '""') }}";
           Username="{{ baikor_database_application_credentials.resources[0].data.username | b64decode | replace('"', '""') }}";
           Password="{{ baikor_database_application_credentials.resources[0].data.password | b64decode | replace('"', '""') }}";
+          GSS Encryption Mode=Disable;
           SSL Mode={{ inv_addons.baikor_r.database.ssl_mode | default('VerifyFull') }};
           Trust Server Certificate={{ inv_addons.baikor_r.database.trust_server_certificate | default(false) }};
           {{ 'Root Certificate=/etc/baikor/database-ca/ca.crt;' if inv_addons.baikor_r.database.ca_secret | length > 0 else '' }}
@@ -125,6 +128,7 @@
           Database="{{ inv_addons.baikor_r.database.name | replace('"', '""') }}";
           Username="{{ baikor_database_migration_credentials.resources[0].data.username | b64decode | replace('"', '""') }}";
           Password="{{ baikor_database_migration_credentials.resources[0].data.password | b64decode | replace('"', '""') }}";
+          GSS Encryption Mode=Disable;
           SSL Mode={{ inv_addons.baikor_r.database.ssl_mode | default('VerifyFull') }};
           Trust Server Certificate={{ inv_addons.baikor_r.database.trust_server_certificate | default(false) }};
           {{ 'Root Certificate=/etc/baikor/database-ca/ca.crt;' if inv_addons.baikor_r.database.ca_secret | length > 0 else '' }}

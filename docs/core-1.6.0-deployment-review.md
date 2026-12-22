@@ -167,7 +167,7 @@ Longer term, distinguish initial role/database/extension creation from targeted
 owner grant reconciliation after migrations. Keep the latter when publication
 is enabled and preserve the fail-closed publication checks.
 
-**Current A2 changes:** [Owner operation](../README.md#after-first-deployment-owner-login-for-normal-operation)
+**Current A2 changes:** [Owner operation](https://github.com/Synnotech-AG/Baikor_R.Addon/blob/0.4.2/README.md#after-first-deployment-owner-login-for-normal-operation)
 is now documented, and [preflight](../scripts/deployment/preflight.py#L28) permits
 the bootstrap connection to reuse the owner login without permitting shared
 writer/publisher logins. That addresses the account transition; it does not yet

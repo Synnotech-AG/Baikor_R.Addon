@@ -32,6 +32,7 @@ values = [
     'ordinary-value',
     'Example;Password=other',
     'Example;SSL Mode=Disable;Host=untrusted',
+    'Example;GSS Encryption Mode=Require',
     'double"quote',
     "single'quote",
     'both\'"quotes;equals=backslash\\',
@@ -76,8 +77,11 @@ foreach ($case in $cases) {
     if ($parsed.Port -ne 5432 -or $parsed.SslMode.ToString() -ne 'VerifyFull') {
         throw "Connection-string settings were overwritten: $($case.name)."
     }
+    if ($parsed.GssEncryptionMode -ne [Npgsql.GssEncryptionMode]::Disable) {
+        throw "Expected GSS encryption to be disabled: $($case.name)."
+    }
     if ([string]$parsed.RootCertificate -cne $case.rootCertificate) {
         throw "Unexpected CA configuration: $($case.name)."
     }
 }
-Write-Output "PASS: $($cases.Count) rendered connection strings preserve credentials and TLS settings."
+Write-Output "PASS: $($cases.Count) rendered connection strings preserve credentials and verified TLS with GSS disabled."

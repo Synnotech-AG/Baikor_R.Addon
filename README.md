@@ -1,212 +1,86 @@
 # Baikor_R.Addon
 
-This addon deploys the Baikor_R construction-site management application into an
-existing CIVITAS/CORE platform. It uses the platform's existing Keycloak
-realm and routing. Application source code and the Helm chart are maintained in a
-separate [Baikor_R application repository](https://github.com/Synnotech-AG/Baikor_R).
-
-This guide is for CIVITAS/CORE platform operators installing, configuring and
-updating the addon.
-
-For a complete local test setup on a fresh Windows 11 computer, follow the
-[Windows / Core 1.6 first-install guide](docs/windows-core-1.6-first-install.md)
-(German). It includes WSL2, Docker Desktop, Core prerequisites and restart checks.
-
-The [review status](docs/REVIEW_STATUS.md) records implemented findings, verification
-and the remaining operator/publication decisions.
-
-## Features
-
-- Authenticated construction-site management with maps and attachments
-- PostgreSQL/PostGIS persistence
-- Ingress or Gateway API routing
-- Optional GeoServer/Masterportal publication and OAuth-protected import API
+Deploy [Baikor_R](https://github.com/Synnotech-AG/Baikor_R) on CIVITAS/CORE
+using the platform's Keycloak realm and ingress.
 
 ## Installation
 
-### Requirements
+**[Install Baikor_R on an existing Core platform](docs/INSTALLATION.md)**
 
-- Working CIVITAS/CORE 1.6.0 or 1.7.x Ansible environment and Kubernetes access;
-  Core 1.6.0 requires `enable_gateway: false`
-- Existing Keycloak tenant realm, DNS and HTTPS configuration
-- PostgreSQL server with PostGIS available, TLS and persistent storage
-- Access to the configured container-image and OCI Helm-chart sources; verify
-  artifact availability as described under [Registries](#registries)
+Bring a PostgreSQL server with PostGIS and TLS. The guide walks you through
+creating the database, connecting the addon and signing in for the first time.
+Each addon release pins its own app image and Helm chart.
 
-The addon creates its own database and roles on the supplied PostgreSQL server; it
-does not install a database server in production. This addon revision pins
-application/chart **0.4.2** on GHCR. Application versions and Core versions are
-independent. Core 1.6.0 deployment evidence is recorded in the
-[deployment review](docs/core-1.6.0-deployment-review.md), including the local
-platform adjustments and test boundaries.
-
-Addon **0.4.2** uses application/chart **0.4.2** for new installations and
-updates. Both source repositories and both GHCR packages are public. Earlier
-release pairings and acceptance reports are recorded in the
-[review status](docs/REVIEW_STATUS.md).
-
-### Add the addon to CIVITAS/CORE
-
-Run from the CIVITAS/CORE repository root:
-
-```shell
-git submodule add https://github.com/Synnotech-AG/Baikor_R.Addon.git core_platform/addons/baikor_r_addon
-git -C core_platform/addons/baikor_r_addon checkout --detach 0.4.2
-```
-
-Commit the submodule pointer in your CIVITAS/CORE repository. For an
-existing submodule run:
-
-```shell
-git submodule update --init core_platform/addons/baikor_r_addon
-```
+- [Example inventory](examples/customer-inventory.yml)
+- [Update an existing installation](#update)
+- [Windows 11 lab setup](docs/windows-core-1.6-first-install.md) for a local
+  test cluster with WSL2, Docker Desktop and Core 1.6.0 (German)
 
 ## Configuration
 
-Add Baikor_R to the existing CIVITAS/CORE inventory without removing other addons:
+Core loads [the addon defaults](default_inventory.yml) automatically.
+Merge overrides under `all.children.controller.vars.inv_addons.baikor_r`.
 
-```yaml
-all:
-    children:
-        controller:
-            vars:
-                inv_k8s:
-                    podSecurityAdmission:
-                        enable: true
-                inv_addons:
-                    import: true
-                    addons:
-                        - addons/baikor_r_addon/tasks.yml
-                    baikor_r:
-                        enable: true
-                        subdomain: baikor-r
-                        database:
-                            namespace: tenant-database-stack
-                            host: postgres.tenant-database-stack.svc.cluster.local
-                            name: baikor_r
-                            ca_secret: baikor-database-ca
-                            bootstrap:
-                                enable: true
-                                admin_secret: baikor-bootstrap
-                                generate_credentials: true
-                            local_provision:
-                                enable: false
+- **Storage** — The app needs a 1 GiB ReadWriteOnce volume. If your cluster
+  has no default StorageClass, set `helm_values.dataProtection.persistence.storageClassName`.
+- **Networking** — Allow DNS and PostgreSQL from both the app and the migration
+  job. The job runs before Helm creates the app's NetworkPolicy. Allow the app
+  to reach Keycloak over HTTPS.
+- **TLS** — For a private Keycloak CA, set Core's `inv_k8s.ingress.ca_path`
+  to the CA bundle on the controller. Use `database.ca_secret` for the
+  PostgreSQL CA. Both app and migration connections default to `VerifyFull`
+  and skip GSS negotiation to [avoid a Kerberos crash on Alpine](docs/REVIEW_STATUS.md#exit-139-during-postgresql-connection-setup).
+
+### Local Core database
+
+Core's `central-db` service can be reached from inside Kubernetes. Its server
+certificate must cover `central-db.<namespace>.svc.cluster.local`. Put only
+the public CA bundle in `baikor-database-ca`. In a local Core lab this is
+`local_deployment/.ssl/civitas.crt`.
+
+<details>
+<summary>Set up TLS on a fresh Core lab database</summary>
+
+This example uses Core's local `selfsigned-ca` issuer and the `tst` environment.
+It restarts the database pods. If your server already has a managed
+certificate, check the DNS names with your DBA before making any changes.
+
+```bash
+kubectl apply -f - <<'YAML'
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: central-db-tls
+  namespace: tst-database-stack
+spec:
+  secretName: central-db-tls
+  issuerRef:
+    name: selfsigned-ca
+    kind: ClusterIssuer
+  dnsNames:
+    - central-db
+    - central-db.tst-database-stack
+    - central-db.tst-database-stack.svc
+    - central-db.tst-database-stack.svc.cluster.local
+YAML
+
+kubectl -n tst-database-stack wait --for=condition=Ready \
+  certificate/central-db-tls --timeout=180s
+kubectl -n tst-database-stack patch postgresql central-db --type=merge \
+  -p '{"spec":{"tls":{"secretName":"central-db-tls"}}}'
+kubectl -n tst-database-stack get pods -l cluster-name=central-db \
+  -o 'custom-columns=NAME:.metadata.name,READY:.status.containerStatuses[*].ready,TLS:.spec.volumes[*].secret.secretName' -w
 ```
 
-`database.namespace` is freely selectable: choose an existing namespace for the
-database credential/CA Secrets and bootstrap jobs. It does not have to contain
-the PostgreSQL server or equal the application namespace. `database.host` can
-point to a PostgreSQL service in another namespace or to an external
-server; it must be reachable from the application and bootstrap jobs and match
-its TLS certificate. All defaults and optional settings are documented in
-[`default_inventory.yml`](default_inventory.yml); a complete example is available
-in [`examples/customer-inventory.yml`](examples/customer-inventory.yml).
+Wait until **both** pods show `true` and `central-db-tls`. Stop watching with
+Ctrl+C, then continue with [database setup](docs/INSTALLATION.md#2-create-the-database).
 
-### Namespace security
-
-The addon creates or updates its application namespace through Core's
-`tasks/templates/k8s-namespace.yml`. With `ns_create: true`, it requires
-`inv_k8s.podSecurityAdmission.enable: true` and verifies that the namespace has
-`pod-security.kubernetes.io/enforce: restricted` before deploying workloads.
-This is a Core-wide inventory setting; other Core namespace tasks also use it.
-
-With `ns_create: false`, provide an existing namespace with
-that label. The addon verifies it without modifying the namespace. During
-Ansible check mode, managed namespace changes are only simulated; the observed
-label is verified on the actual deployment. Database bootstrap jobs run in
-`database.namespace`; configure that namespace's security policy as part of your
-platform setup.
-
-### Required database Secrets
-
-Create these Secrets in `database.namespace` through the existing
-Ansible, secret-manager or GitOps workflow:
-
-| Secret               | Keys                   | Purpose                                                                                    |
-| -------------------- | ---------------------- | ------------------------------------------------------------------------------------------ |
-| `baikor-bootstrap`   | `username`, `password` | Initial bootstrap login for database, role and PostGIS extension provisioning |
-| `baikor-database-ca` | `ca.crt`               | PostgreSQL CA bundle; not required when the CA is already system-trusted                   |
-
-With `generate_credentials: true`, the addon generates missing application and
-migration credentials once. It does not rotate existing credentials. Provide the
-PostgreSQL server before deployment. The first addon bootstrap creates the missing
-database, PostGIS extension, schema and logins, and configures their grants.
-
-The bootstrap Job allows ten minutes for scheduling, image download and SQL
-execution. The controller has an additional minute of polling budget to observe
-completion and stops immediately when the Job reports failure.
-
-Keep database certificate validation enabled. Secret values must not be committed
-to this repository or stored in plain inventory. The development-only manual
-Secret fallback is described in [`docs/INSTALLATION.md`](docs/INSTALLATION.md).
-
-### First deployment: bootstrap administrator
-
-For the operations in `templates/database_bootstrap.sql`, the initial login needs:
-
-- `LOGIN` and permission to connect to `bootstrap.maintenance_database`
-  (normally `postgres`) and the new Baikor_R database over the configured TLS path.
-- `CREATEROLE` to create missing owner, writer and optional publisher logins.
-- `CREATEDB` and permission to assign the new database to the owner role.
-- Permission to install PostGIS and to create the `baikor` schema for its owner,
-  grant access, and alter that owner's default privileges.
-
-On standard PostgreSQL/PostGIS, this complete first bootstrap requires a temporary
-superuser login because enabling PostGIS requires elevated extension privileges;
-`CREATEDB` and `CREATEROLE` alone are insufficient. Assigning ownership to another
-role also requires the appropriate membership/`SET ROLE` authority. See the
-[PostGIS setup guide](https://postgis.net/documentation/getting_started/) and
-[PostgreSQL ownership requirements](https://www.postgresql.org/docs/15/sql-createdatabase.html).
-
-Choose the PostGIS provisioning method supported by your PostgreSQL service:
-use its supported extension-installation capability for the bootstrap login, or
-prepare the default database template (`template1`) with PostGIS before the addon
-creates its database. The bootstrap login still needs the remaining creation
-and owner-role permissions listed above. The addon does not grant server-level
-privileges to its owner or runtime logins.
-
-### After first deployment: owner login for normal operation
-
-After a successful initial deployment, keep the existing database and credential
-Secrets and switch the bootstrap connection to the same login used for migrations:
-
-```yaml
-inv_addons:
-    baikor_r:
-        database:
-            application_secret: baikor-writer
-            migration_secret: baikor-owner
-            bootstrap:
-                enable: true
-                admin_secret: baikor-owner
-                maintenance_database: baikor_r # must match database.name
-                generate_credentials: false
-```
-
-`admin_secret` is the existing configuration key for the bootstrap connection; in
-this mode it references the owner Secret. A separate Secret containing that same
-owner login is also supported. Subsequent deployments no longer read or use the
-initial administrator Secret. Retire any dedicated temporary administrator login
-and Secret through your credential-management process.
-
-The owner needs `LOGIN`, database connection access, and ownership of the Baikor_R
-database, `baikor` schema and migration-created objects. It needs no `SUPERUSER`,
-`CREATEDB`, `CREATEROLE` or `BYPASSRLS`. Keep the writer and optional publication
-login separate: the application continues to use its writer credential, and only
-deployment/migration jobs use the owner.
-
-Keep `bootstrap.enable: true` so owner jobs reconcile grants before and after
-migrations, including publication views recreated by an upgrade. Existing roles
-and passwords remain unchanged. New roles (for example when enabling publication
-later), a missing database or a missing PostGIS extension require you to provision
-them or run the first bootstrap again with suitable credentials.
-
-`bootstrap.enable: false` is reserved for fully operator-managed database objects
-and grants; in this mode, reconcile grants yourself after migrations.
+</details>
 
 ### Ingress or Gateway API
 
-Ingress is enabled by default. To use Gateway API instead:
+Core 1.6.0 requires `enable_gateway: false`. On Core 1.7.x with Gateway API
+configured, switch routing by setting both flags together.
 
 ```yaml
 inv_addons:
@@ -263,53 +137,17 @@ for defaults, examples and migration-Job coverage.
 
 ### Registries
 
-The application image and Helm chart are pinned in
-[`vars/software_references.yml`](vars/software_references.yml):
+Use the checked-out addon's [software references](vars/software_references.yml)
+to check which image and chart your release needs. Under
+`software.addon_baikor_r.baikor_r`, the image uses `registry`, `repository`
+and `tag`. Helm uses `helm_chart_reference` and `helm_chart_version`. Both
+packages are public on GHCR.
 
-- Image: `ghcr.io/synnotech-ag/baikor-r:0.4.2`.
-- Chart: `oci://ghcr.io/synnotech-ag/baikor-r-chart`, version `0.4.2`.
-
-Both Baikor packages are published through the application's
-[Release workflow](https://github.com/Synnotech-AG/Baikor_R/actions/workflows/release.yml).
-Verify the pinned **0.4.2** packages can be downloaded without a registry login
-before deployment. Image and chart versions 1.7.6
-through 1.7.9 were retired from GHCR.
-The workflow verifies downloads without registry credentials before creating
-the release. Permit GHCR downloads from your platform or mirror the artifacts.
-The PostgreSQL bootstrap client remains a separately pinned Docker Hub image.
-CIVITAS/CORE image mirrors can still be inherited. Explicit image mirrors are configured through
-`image_registry` and `bootstrap_image_registry` in `default_inventory.yml`.
-
-To adopt a new application version, select an addon release that pins the desired
-application and chart versions, then follow [Update](#update). New application
-releases do not automatically update your deployment.
-
-## Deploy
-
-Before deployment, verify that the selected chart and application image can be
-retrieved through your configured artifact sources. Then run the normal
-CIVITAS/CORE addon deployment:
-
-```shell
-ansible-playbook -i inventory.yml core_platform/playbook.yml --tags addons
-```
-
-The application is available at `https://baikor-r.YOUR_DOMAIN/`.
-
-The addon creates the `baikor-r` client and these roles in the existing tenant
-realm; access to the platform can be granted by assigning those roles to users
-
-| Role              | Access                                             |
-| ----------------- | -------------------------------------------------- |
-| `baikor_viewer`   | Read construction sites                            |
-| `baikor_editor`   | Create, edit, import and delete construction sites |
-| `baikor_approver` | Approve construction sites                         |
-| `baikor_admin`    | Full application access                            |
-
-Assign roles to the intended users or groups. Keep
-`authentication.assign_platform_admin_roles: false` in production.
-The browser client uses `fullScopeAllowed: false` and explicit scopes for these
-four human roles, so unrelated realm roles are not automatically included.
+When Core uses a private registry, the addon inherits that mirror for the
+application and migration image. Make the pinned image available there or
+configure `inv_addons.baikor_r.image_registry`. Set `inherit_core: false`
+to pull directly from GHCR if your site permits it. The controller still
+needs access to the OCI chart. New releases require an explicit [update](#update).
 
 ## Optional Geoportal Publication
 
@@ -327,8 +165,31 @@ date, reviewed scope and any required editorial rules; repeat the review when
 public fields or their intended use change. A successful technical test does
 not constitute either approval. Keep publication disabled until both are complete.
 
-GeoServer must be able to reach the Baikor_R database and trust its PostgreSQL CA.
-Review and approve the public workspace and WMS/WFS access rules.
+Complete the base installation first. Enable Core GeoServer, verify the
+`geoserver-geoserver` Secret in `inv_gd.ns_name` and approve the workspace
+and WMS/WFS access rules. GeoServer must reach PostgreSQL and trust its CA.
+For Core 1.6.0, configure [JNDI](#existing-jdbc-datasource-jndi) before deployment.
+
+Have the DBA create a separate, unprivileged login without role memberships
+and grant read access only to the two publication views. In `psql`, connected
+to `baikor_r`, run the following once for a new login.
+
+```sql
+CREATE ROLE baikor_r_publisher LOGIN;
+\password baikor_r_publisher
+GRANT CONNECT ON DATABASE baikor_r TO baikor_r_publisher;
+GRANT USAGE ON SCHEMA public, baikor TO baikor_r_publisher;
+GRANT SELECT ON baikor.public_construction_sites,
+  baikor.public_construction_site_areas TO baikor_r_publisher;
+```
+
+Store its `username` and `password` in `database.publication_secret`
+(default `baikor-publisher`) in `database.namespace`. Verify that this login
+can read both views and cannot read base tables. Reapply the view grants
+after migrations that recreate the views.
+
+Enable publication in the Core inventory and rerun the addon playbook.
+The optional Masterportal export also requires `inv_gd.portal_backend.enable`.
 
 ```yaml
 inv_addons:
@@ -359,7 +220,7 @@ Set `publication.jndi_reference: java:comp/env/jdbc/baikor` to use an existing
 operator-managed GeoServer datasource. The default is empty (direct PostGIS).
 The addon then sends only `dbtype: postgis`, `jndiReferenceName` and `schema: baikor`
 as connection parameters for both datastore creation and updates. It still reads
-the publisher Secret and reconciles its restricted database grants.
+the publisher Secret. The DBA manages the grants for both connection types.
 
 Core 1.6.0's GeoServer 2.28.0 / GeoTools 34.0 has
 [GEOT-7625](https://github.com/geotools/geotools/commit/5ed80fe90ae1995cf04b14048fbb9ae5c35f926a):
@@ -392,7 +253,7 @@ credentials for their respective purposes with this root key. Back up the Secret
 with the database. All app deployments that read or write encrypted data in
 that database must use the same key.
 
-Upgrading from 0.4.0 or 0.4.1 preserves the exact bytes of the existing key.
+Upgrades preserve the exact bytes of an existing mail encryption key.
 The addon copies the default `baikor-r-mail-encryption` key to the new Secret
 and retains the legacy Secret. A custom Secret reference inherited from the
 existing Deployment or inventory stays in use when it contains a valid key.
@@ -454,10 +315,8 @@ Secret or its backup in this same format. If the requested reference is a
 legacy alias, copy the already verified application key. Back up the Secret
 with the database.
 
-On 0.4.0 and 0.4.1, a Helm override could select a different name or field
-from the one the addon provisioned. On 0.4.1, a pod that started before its
-optional Secret existed kept running without the key, and a later Helm run
-with the same pod template could leave that pod in place.
+Older releases could use a different Secret reference through a Helm
+override, or start a pod before its optional key was present.
 If a referenced Secret already exists but its selected field is missing or
 invalid, the upgrade stops. Have the Secret's
 owner restore the original key into the field named in the error, preserving
@@ -477,13 +336,15 @@ application Secret named by the addon, then rerun the playbook. If a key goes
 missing after a successful upgrade, restore the backed-up key to the configured
 Secret and rerun the playbook. The database alone cannot recover a lost key.
 
+### Mailbox connectivity and cutover
+
 TLS verification is mandatory. Optional NetworkPolicy installations must explicitly
 allow their IMAP destination and DNS. On first activation or when switching to
 a different mailbox, Baikor starts with new mail. Turning import off and back
 on for the same mailbox preserves its position.
 
 For an existing mail workflow, follow the application's [mail setup and cutover
-guide](https://github.com/Synnotech-AG/Baikor_R/blob/0.4.2/docs/MAIL_IMPORTS.md).
+guide](https://github.com/Synnotech-AG/Baikor_R/blob/main/docs/MAIL_IMPORTS.md).
 Quiesce the dedicated workflow, preserve all completed ledger hashes with the
 provided migration tool, securely transfer settings, then enable native imports
 and verify a new message. Retain the old ledger/PVC for rollback and preserve
@@ -531,20 +392,44 @@ records still exist.
 See the [OpenAPI contract and integration guide](https://github.com/Synnotech-AG/Baikor_R/blob/main/docs/openapi/README.md)
 for request fields, responses, examples and authentication details.
 
+## Troubleshooting
+
+| Symptom | First check |
+| --- | --- |
+| Core 1.6.0 fails at `Delete piveau-hub-repo default resource` with HTTP 404 | Finish Core setup first. The [upstream Keycloak fix](https://gitlab.com/civitas-connect/civitas-core/civitas-core-v1/civitas-core/-/commit/8b6d335fb881b323c79b7c5bdec2cde2b1c78c0c) removes obsolete deletion tasks. Apply it in the Core lab as described in [step 6](docs/windows-core-1.6-first-install.md#6-core-16-für-den-lokalen-test-vorbereiten) and rerun Core's Keycloak setup. |
+| No Baikor tasks | Verify the submodule path, `inv_addons.import` and the entry in `inv_addons.addons`. |
+| Inventory fails on `storage_class` | Set `inv_k8s.storage_class.loc` in your Core inventory, even if PostgreSQL runs elsewhere. |
+| Secret missing | Check the context, `database.namespace` and key names. Core's Keycloak Secret lives in `inv_access.ns_name` under `inv_access.platform.k8s_secret_name` and needs `MASTER_USERNAME` and `MASTER_PASSWORD`. |
+| Migration fails | Run `kubectl -n "$APP_NS" logs job/baikor-r-migration` locally. Check DNS, TLS hostname, CA, owner login and PostGIS. |
+| App stays unready | Check pod events, the PVC and writer permissions. Default grants only apply to new objects. The DBA must also grant access to existing tables and sequences. |
+| App pod restarts | Check the last exit code with `kubectl -n "$APP_NS" describe pod <pod-name>` and the previous run with `kubectl -n "$APP_NS" logs <pod-name> --previous`. Keep logs private. |
+| Readiness returns 502 | Wait for the ingress to pick up the ready pod. If retries fail, check the ingress and service endpoints. |
+| Access denied after login | Check the tenant realm and the user's `baikor-r` client role. Sign out and back in. |
+
 ## Update
 
-Back up the database and check for local image and chart overrides before
-pinning the new addon commit or release and running the same Ansible deployment.
+Back up the database and [encryption key](#application-encryption).
+Keep the existing database logins, Secrets and inventory. Check for local
+image or chart overrides. From the Core root, enter the new
+[release tag](https://github.com/Synnotech-AG/Baikor_R.Addon/releases) and use
+your usual inventory and Core options.
 
-```shell
-git -C core_platform/addons/baikor_r_addon fetch origin tag 0.4.2
-git -C core_platform/addons/baikor_r_addon checkout --detach 0.4.2
-ansible-playbook -i inventory.yml core_platform/playbook.yml --tags addons
+```bash
+(
+  set -e
+  ADDON=core_platform/addons/baikor_r_addon
+  read -rp 'Addon release tag: ' ADDON_TAG </dev/tty
+  git -C "$ADDON" fetch origin tag "${ADDON_TAG:?}"
+  git -C "$ADDON" checkout --detach "refs/tags/$ADDON_TAG"
+  git add "$ADDON"
+  ansible-playbook -i inventory.yml core_platform/playbook.yml --tags addons
+)
 ```
 
-Record the updated submodule pointer in your Core repository. The default
-addon pins select application image and Helm chart 0.4.2. An existing native
-mail setup reuses its encryption Secret and saved mailbox settings.
+Record the new submodule pointer in your Core repository. Repeat the checks
+for database permissions, readiness and sign-in in steps 5 and 6 of the
+[installation guide](docs/INSTALLATION.md). If [publication](#optional-geoportal-publication)
+is enabled, verify the publisher grants after any view changes.
 
 Changes awaiting publication are recorded in [CHANGELOG.md](CHANGELOG.md).
 Released changes are documented in the
@@ -553,6 +438,9 @@ database backups, monitoring and credential rotation through your operational
 processes.
 
 ## Automated validation
+
+The [review status](docs/REVIEW_STATUS.md) and [Core 1.6.0 deployment
+review](docs/core-1.6.0-deployment-review.md) record tested versions and limitations.
 
 The [Validate workflow](.github/workflows/validate.yml) runs on pushes and pull
 requests. It covers Ansible lint, registry and preflight unit tests, GeoServer
